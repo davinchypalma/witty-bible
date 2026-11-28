@@ -151,6 +151,7 @@ async function handle(m) {
   if (m.type === 'search') {
     if (m.id < latest) return;                          // a newer search came in meanwhile
     latest = m.id;
+    m.text = String(m.text || '').slice(0, 300);        // the page cuts what is typed or shared to 300 letters; here too
     const text = clean(m.text);
     if (m.lang === 'es') await loadSpanish().catch(() => {});   // without it, the English and French wordings still answer
     const q = sess ? await embed('query: ' + text) : null;

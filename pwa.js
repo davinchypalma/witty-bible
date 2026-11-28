@@ -2,6 +2,7 @@
 // (sw.js) that keeps the app's files on the device, keeps all of them when the app runs from the Home Screen, and says
 // when a new version is ready. Does nothing in the Windows program or the Android app, which carry their files.
 import { host } from './host.js';
+import { ownScript } from './trust.js';
 import { VERSION } from './version.js';
 
 const nav = navigator;
@@ -37,7 +38,7 @@ export function startPWA() {
   let restarting = false;
   nav.serviceWorker.addEventListener('controllerchange', () => { if (restarting) location.reload(); });
   pwa.restart = () => { if (pwa.waiting) { restarting = true; pwa.waiting.postMessage('restart'); } else location.reload(); };
-  nav.serviceWorker.register('sw.js').then((reg) => {
+  nav.serviceWorker.register(ownScript('sw.js')).then((reg) => {
     const ready = (w) => { if (w && nav.serviceWorker.controller) { pwa.waiting = w; changed('update'); } };
     ready(reg.waiting);
     reg.addEventListener('updatefound', () => {

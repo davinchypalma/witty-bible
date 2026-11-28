@@ -2,6 +2,7 @@
 // for the iPhone, or a plain browser while developing). In the programs the page never goes on the internet: the only
 // online request, for the NIV and NKJV, is made by the program, to api.youversion.com only. The web app makes that same
 // request itself (its page allows api.youversion.com and nothing else).
+import { safeLink, safeFileName, cleanKey } from './safe.js';
 
 const desktop = window.wittyDesktop;
 const android = window.WittyNative;
@@ -25,6 +26,18 @@ function androidCall(method, ...args) {
   });
 }
 
+// What a program hands back for a YouVersion request, brought to one shape: { ok, status, data }. The Android app
+// hands YouVersion's answer over as text, read here (JSON.parse makes plain data of it, nothing else).
+function answer(r) {
+  const ok = !!r && r.ok === true;
+  const out = { ok, status: r && Number.isInteger(r.status) ? r.status : 0, data: null };
+  if (r && typeof r.error === 'string') out.error = r.error.slice(0, 40);
+  if (!ok) return out;
+  if (typeof r.text === 'string') { try { out.data = JSON.parse(r.text); } catch (e) { out.data = null; } }
+  else if (r.data !== undefined) out.data = r.data;
+  return out;
+}
+
 function download(name, text, type) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([text], { type }));
@@ -39,20 +52,32 @@ export const host = {
 
   // GET https://api.youversion.com/v1/… with the app key → { ok, status, data } (data: parsed JSON)
   async youversion(path, key) {
-    if (!/^\/v1\/[\w./?=&%[\]*,-]+$/.test(path)) return { ok: false, status: 0, error: 'bad request' };
-    if (desktop) return desktop.youversion(path, key);
-    if (android) return androidCall('youversion', path, key);
+    if (typeof path !== 'string' || path.length > 600 || !/^\/v1\/[\w./?=&%*,-]+$/.test(path)) return { ok: false, status: 0, error: 'bad request' };
+    key = cleanKey(key);
+    if (!key) return { ok: false, status: 401 };
+    if (desktop) return answer(await desktop.youversion(path, key));
+    if (android) return answer(await androidCall('youversion', path, key));
     try {                                               // the web app (iPhone), and a browser while developing
-      const r = await fetch('https://api.youversion.com' + path, { headers: { 'X-YVP-App-Key': key, Accept: 'application/json' } });
-      return { ok: r.ok, status: r.status, data: r.ok ? await r.json() : null };
+      // to api.youversion.com and nowhere else: a redirection is refused (the key would follow it), nothing else is sent
+      const r = await fetch('https://api.youversion.com' + path, { headers: { 'X-YVP-App-Key': key, Accept: 'application/json' },
+        redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+      if (!r.ok) return { ok: false, status: r.status, data: null };
+      const body = await r.text();
+      if (body.length > 8e6) return { ok: false, status: 0, error: 'too big' };
+      let data = null;
+      try { data = JSON.parse(body); } catch (e) { data = null; }
+      return { ok: true, status: r.status, data };
     } catch (e) { return { ok: false, status: 0, error: 'offline' }; }
   },
 
+  // a link opens outside the app (web browser, or the Bible App), and only to the app's two sites (safe.js);
+  // the programs check it again on their side
   open(url) {
-    if (!/^(https:\/\/|mailto:)/.test(url)) return;
+    url = safeLink(url);
+    if (!url) return;
     if (desktop) desktop.openExternal(url);
     else if (android) android.openUrl(url);
-    else window.open(url, '_blank', 'noopener');
+    else window.open(url, '_blank', 'noopener,noreferrer');
   },
 
   async copy(text) {
@@ -76,6 +101,7 @@ export const host = {
 
   // Save a text file the person names (export of saved verses) → { ok, name }
   async saveText(name, text) {
+    name = safeFileName(name);
     if (desktop) return desktop.saveText(name, text);
     if (android) return androidCall('saveText', name, text);
     // iPhone: the Share sheet saves it to Files (or sends it); a download would only show the text

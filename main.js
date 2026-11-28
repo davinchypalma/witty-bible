@@ -1,10 +1,19 @@
 // Witty Bible: the app (search, themes, reader, my verses, settings). Same page on Windows and Android.
 import { host } from './host.js';
+import { ICON } from './icons.js';
+import { ICONS, INERT, ownScript } from './trust.js';
+import { LIMITS, cleanSaved, mergeImport, cleanSettings, cleanKey, cleanQuery, cleanRecent, cleanRead, cleanYvInfo, yvId, yvList, yvMeta, yvContent } from './safe.js';
 import { t, tIn, setLang, getLang } from './i18n.js';
 import { Books } from './engine/refs.js';
 import { THEMES, GROUPS } from './engine/themes.js';
 import { VERSION } from './version.js';
 import { pwa, startPWA, firstStart, keepAll } from './pwa.js';
+
+// Witty Bible is never shown inside another page (a page around it could cover it and guide the person's taps).
+if (window.top !== window.self) {
+  document.documentElement.hidden = true;
+  throw new Error('Witty Bible does not open inside another page');
+}
 
 // ------------------------------------------------------------------ storage and settings
 const store = {
@@ -17,16 +26,19 @@ const store = {
 const DEVICE = (navigator.language || '').slice(0, 2).toLowerCase();
 const DEFAULTS = { lang: 'auto', theme: 'auto', size: 19, version: DEVICE === 'fr' ? 'LSG' : DEVICE === 'es' ? 'RV1909' : 'KJV', red: true,
   italics: true, headings: true, yvKey: '', extra: true, strong: true };
-const set = Object.assign({}, DEFAULTS, store.get('settings', {}));
+const OFFLINE = ['KJV', 'BSB', 'UKJV', 'NHEB', 'DBY', 'LSG', 'JND', 'MAR', 'CRA', 'PGR', 'RV1909', 'RV1865'];
+const ALL = ['KJV', 'NKJV', 'NIV', 'BSB', 'UKJV', 'NHEB', 'DBY', 'LSG', 'JND', 'MAR', 'CRA', 'PGR', 'RV1909', 'RV1865'];
+const VERSES = 31102;                                           // verses in the Bible (KJV numbering)
+// What the device kept from last time is checked before it is used (safe.js): a damaged or altered store can't
+// break the app, it only loses what was damaged.
+const set = cleanSettings(store.get('settings', null), DEFAULTS, ALL);
 const saveSettings = () => store.set('settings', set);
 
 const S = {
-  view: 'search', books: null, meta: null, texts: {}, results: null, shown: 20, saved: store.get('saved', []), recent: store.get('recent', []),
-  read: store.get('read', { b: 42, c: 3 }), sel: new Set(), flash: -1, list: 'all', ready: false, ai: 'loading', votd: null,
-  extraBooks: null, xflash: null, xchap: null
+  view: 'search', books: null, meta: null, texts: {}, results: null, shown: 20, saved: cleanSaved(store.get('saved', []), VERSES),
+  recent: cleanRecent(store.get('recent', [])), read: cleanRead(store.get('read', null)), sel: new Set(), flash: -1, list: 'all',
+  ready: false, ai: 'loading', votd: null, extraBooks: null, xflash: null, xchap: null
 };
-const OFFLINE = ['KJV', 'BSB', 'UKJV', 'NHEB', 'DBY', 'LSG', 'JND', 'MAR', 'CRA', 'PGR', 'RV1909', 'RV1865'];
-const ALL = ['KJV', 'NKJV', 'NIV', 'BSB', 'UKJV', 'NHEB', 'DBY', 'LSG', 'JND', 'MAR', 'CRA', 'PGR', 'RV1909', 'RV1865'];
 const FRENCH = new Set(['LSG', 'JND', 'MAR', 'CRA', 'PGR']);     // French Bibles: with one, the app is in French
 const SPANISH = new Set(['RV1909', 'RV1865']);                  // Spanish Bibles: with one, the app is in Spanish
 const bibleLang = (v) => (FRENCH.has(v) ? 'fr' : SPANISH.has(v) ? 'es' : 'en');
@@ -43,30 +55,14 @@ function el(tag, attrs, ...kids) {
     if (v === null || v === undefined || v === false) continue;
     if (k === 'class') e.className = v;
     else if (k === 'text') e.textContent = v;
-    else if (k === 'html') e.innerHTML = v;                       // only for the app's own icons
+    else if (k === 'html') e.innerHTML = ICONS.createHTML(v);     // only the app's own icons
+    else if (k === 'style') e.style.cssText = v;                  // through the style object: the policy allows no style attribute
     else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
     else e.setAttribute(k, v === true ? '' : v);
   }
   for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
   return e;
 }
-const ICON = {
-  search: '<svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
-  read: '<svg viewBox="0 0 24 24"><path d="M12 6.5C10 5 7 4.5 3.5 4.8v13.4c3.5-.3 6.5.2 8.5 1.7 2-1.5 5-2 8.5-1.7V4.8C17 4.5 14 5 12 6.5zM12 6.5v13.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
-  saved: '<svg viewBox="0 0 24 24"><path d="M6.5 3.5h11v17l-5.5-4-5.5 4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
-  settings: '<svg viewBox="0 0 24 24"><path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4.9a7.7 7.7 0 0 0-2.6-1.5L14 2.4h-4l-.4 2.5A7.7 7.7 0 0 0 7 6.4l-2.4-.9-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-.9a7.7 7.7 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.7 7.7 0 0 0 2.6-1.5l2.4.9 2-3.4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
-  heart: '<svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.1a4.3 4.3 0 0 1 7.5 2.7C19.5 15.4 12 20 12 20z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
-  copy: '<svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 8.5V6.2A1.7 1.7 0 0 0 13.8 4.5H6.2a1.7 1.7 0 0 0-1.7 1.7v7.6a1.7 1.7 0 0 0 1.7 1.7h2.3" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
-  versions: '<svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
-  chapter: '<svg viewBox="0 0 24 24"><path d="M12 6.5C10 5 7 4.5 3.5 4.8v13.4c3.5-.3 6.5.2 8.5 1.7 2-1.5 5-2 8.5-1.7V4.8C17 4.5 14 5 12 6.5zM12 6.5v13.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
-  related: '<svg viewBox="0 0 24 24"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.2 1.2M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  share: '<svg viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M5 13v5.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  open: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v4.5A1.5 1.5 0 0 1 16.5 20h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
-  note: '<svg viewBox="0 0 24 24"><path d="M5 4.5h14v11l-4.5 4.5H5z M14.5 20v-4.5H19" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
-  list: '<svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>',
-  iosShare: '<svg viewBox="0 0 24 24"><path d="M12 3.5v11M8 7.5l4-4 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.5 10H7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2h-1.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>'
-};
 const svg = (name) => { const s = el('span', { html: ICON[name] }); return s.firstChild; };
 
 let toastTimer = 0;
@@ -163,54 +159,53 @@ function verseNodes(markup, strong = false) {
 
 // ------------------------------------------------------------------ YouVersion (NIV, NKJV)
 const YV = {
-  info: store.get('yv', null),           // { NIV: { id, title, copyright } | null, NKJV: …, checked, state }
+  info: cleanYvInfo(store.get('yv', null)),   // { NIV: { id, title, copyright } | { id: 0, missing }, NKJV: …, checked, state }
   cache: new Map(),                      // passage texts, only while the app is open
   enc: (s) => s.replace(/\[/g, '%5B').replace(/\]/g, '%5D'),
-  has(ver) { return !!(set.yvKey && this.info && this.info[ver] && this.info[ver].id); },
+  has(ver) { return !!(set.yvKey && this.info && (ver === 'NIV' || ver === 'NKJV') && this.info[ver] && this.info[ver].id); },
   busy: 0, line: [],
   async get(path) {
     if (this.busy >= 4) await new Promise((r) => this.line.push(r));
     this.busy++;
-    try { return await host.youversion(this.enc(path), set.yvKey.trim()); }
+    try { return await host.youversion(this.enc(path), cleanKey(set.yvKey)); }
     finally { this.busy--; const next = this.line.shift(); if (next) next(); }
   },
   async check() {
     const fields = '&fields[]=id&fields[]=abbreviation&fields[]=localized_title&page_size=*';
     const r = await this.get('/v1/bibles?language_ranges[]=en' + fields);
     if (!r.ok) return { state: r.status === 401 || r.status === 403 ? 'bad' : r.status === 0 ? 'offline' : 'error', status: r.status };
-    const list = (r.data && r.data.data) || [];
-    const pick = (ab, title) => list.find((x) => (x.abbreviation || '').toUpperCase() === ab) ||
-      list.find((x) => (x.localized_title || '').toLowerCase() === title);
+    const list = yvList(r.data);                        // YouVersion's answers are read through safe.js: sizes and kinds checked
+    const pick = (ab, title) => list.find((x) => x.abbreviation.toUpperCase() === ab) ||
+      list.find((x) => x.localized_title.toLowerCase() === title);
     const info = { state: 'ok', checked: Date.now() };
     let all = null;
     for (const [ver, title] of [['NIV', 'new international version'], ['NKJV', 'new king james version']]) {
       const v = pick(ver, title);
       if (v) {
         const meta = await this.get(`/v1/bibles/${v.id}`);
-        const d = meta.ok ? meta.data : {};
-        info[ver] = { id: v.id, title: d.localized_title || v.localized_title || ver, copyright: ((d.copyright || '').trim() || (d.promotional_content || '').trim()).slice(0, 600) };
+        const d = yvMeta(meta.ok ? meta.data : null);
+        info[ver] = { id: v.id, title: d.localized_title || v.localized_title || ver, copyright: (d.copyright.trim() || d.promotional_content.trim()).slice(0, 600) };
       } else {
         if (!all) {
           const a = await this.get('/v1/bibles?language_ranges[]=en&all_available=true' + fields);
-          all = a.ok ? (a.data && a.data.data) || [] : [];
+          all = a.ok ? yvList(a.data) : [];
         }
-        const exists = all.find((x) => (x.abbreviation || '').toUpperCase() === ver);
+        const exists = all.find((x) => x.abbreviation.toUpperCase() === ver);
         info[ver] = { id: 0, missing: exists ? 'licence' : 'offered' };
       }
     }
-    this.info = info;
-    store.set('yv', info);
-    return info;
+    this.info = cleanYvInfo(info);
+    store.set('yv', this.info);
+    return this.info;
   },
   // → { ok, text } plain text of a passage (one chapter at a time)
   async passage(ver, a, z) {
     const key = ver + ':' + a + '-' + z;
     if (this.cache.has(key)) return this.cache.get(key);
     const usfm = S.books.usfm(a, z);
-    const r = await this.get(`/v1/bibles/${this.info[ver].id}/passages/${usfm}?format=text`);
-    const out = r.ok && r.data && typeof r.data.content === 'string'
-      ? { ok: true, text: r.data.content.replace(/\s+/g, ' ').trim() }
-      : { ok: false, status: r.status };
+    const r = await this.get(`/v1/bibles/${yvId(this.info[ver].id)}/passages/${usfm}?format=text`);
+    const content = r.ok ? yvContent(r.data) : null;
+    const out = content !== null ? { ok: true, text: content.replace(/\s+/g, ' ').trim() } : { ok: false, status: r.status };
     if (out.ok) this.cache.set(key, out);
     return out;
   },
@@ -218,9 +213,12 @@ const YV = {
   async chapter(ver, b, c) {
     const key = ver + ':ch:' + b + ':' + c;
     if (this.cache.has(key)) return this.cache.get(key);
-    const r = await this.get(`/v1/bibles/${this.info[ver].id}/passages/${S.books.list[b].usfm}.${c}?format=html&include_headings=true&include_notes=false`);
-    if (!(r.ok && r.data && typeof r.data.content === 'string')) return { ok: false, status: r.status };
-    const doc = new DOMParser().parseFromString(r.data.content, 'text/html');
+    const r = await this.get(`/v1/bibles/${yvId(this.info[ver].id)}/passages/${S.books.list[b].usfm}.${c}?format=html&include_headings=true&include_notes=false`);
+    const content = r.ok ? yvContent(r.data) : null;
+    if (content === null) return { ok: false, status: r.status };
+    // YouVersion's HTML is only ever read: parsed in a document apart, which runs no script and loads nothing, and
+    // only its words are taken (below), as text. None of its markup reaches the page.
+    const doc = new DOMParser().parseFromString(INERT.createHTML(content), 'text/html');
     const verses = new Map();
     let cur = 0, head = '', brk = null;        // brk: a block began → the next words start a new line or paragraph
     const add = (s) => {
@@ -265,7 +263,7 @@ const YV = {
     return out;
   },
   credit(ver) {
-    const i = this.info && this.info[ver];
+    const i = this.info && (ver === 'NIV' || ver === 'NKJV') && this.info[ver];
     return i && i.copyright ? i.copyright : '';
   },
   link(ver, a, z) {
@@ -341,7 +339,7 @@ function ask(msg) {
 }
 function tell(m) { if (worker) worker.postMessage(m); else early.push(m); }   // no answer expected
 function startWorker() {
-  worker = new Worker('engine/worker.js', { type: 'module' });
+  worker = new Worker(ownScript('engine/worker.js'), { type: 'module' });
   worker.onmessage = (e) => {
     const m = e.data || {};
     if (m.type === 'ready') { S.ready = true; status(); if (!S.votd) loadVotd(); ask({ type: 'extraBooks' }).then((r) => { S.extraBooks = r.books || []; }); }
@@ -377,6 +375,7 @@ function renderTabs() {
   }
 }
 function setView(v, opts = {}) {
+  if (v === 'saved' && S.view !== 'saved') S.savedShown = 50;
   S.view = v;
   for (const sec of document.querySelectorAll('.view')) sec.hidden = sec.dataset.view !== v;
   renderTabs();
@@ -529,13 +528,13 @@ function groupResults(verses, limit = 120) {
   return out;
 }
 async function runSearch(q, remember = true) {
-  q = q.trim();
+  q = cleanQuery(q);                                    // at most 300 letters, no control characters (safe.js)
   if (!q) { clearSearch(); return; }
   const sn = q.match(/^([HG])0*(\d{1,4})$/i);
   if (sn) {
     const n = sn[1].toUpperCase() + sn[2];
     const d = await strongData();
-    if (d[n]) { strongVerses(n, STRONG.has(set.version) ? set.version : FRENCH.has(set.version) || getLang() === 'fr' ? 'JND' : 'DBY', d[n]); return; }
+    if (Object.hasOwn(d, n)) { strongVerses(n, STRONG.has(set.version) ? set.version : FRENCH.has(set.version) || getLang() === 'fr' ? 'JND' : 'DBY', d[n]); return; }
   }
   S.lastQuery = q;
   const my = ++searchSeq;
@@ -824,7 +823,7 @@ async function openStrong(nums, word, ver) {
   const d = await strongData();
   box.textContent = '';
   for (const n of nums) {
-    const e = d[n];
+    const e = /^[HG]\d{1,4}$/.test(n) && Object.hasOwn(d, n) ? d[n] : null;
     if (!e) continue;
     const heb = n[0] === 'H';
     const rend = FRENCH.has(ver) ? e.fr : e.en;
@@ -843,6 +842,7 @@ async function openStrong(nums, word, ver) {
 }
 // every verse where a Bible has this Strong's number (a concordance), as search results
 async function strongVerses(n, ver, e) {
+  if (!/^[HG]\d{1,4}$/.test(n)) return;
   const d = await text(ver);
   const re = new RegExp(`<s [^>]*\\b${n}\\b`);
   const verses = [];
@@ -1054,8 +1054,8 @@ function renderSaved() {
   const bar = el('div', { class: 'toolbar' });
   const chips = el('div', { class: 'chips grow' });
   if (lists.length) {
-    chips.append(el('button', { class: 'chip' + (S.list === 'all' ? ' on' : ''), type: 'button', onclick: () => { S.list = 'all'; renderSaved(); } }, t('allSaved')));
-    for (const l of lists) chips.append(el('button', { class: 'chip' + (S.list === l ? ' on' : ''), type: 'button', onclick: () => { S.list = l; renderSaved(); } }, l, el('small', { text: String(S.saved.filter((s) => (s.lists || []).includes(l)).length) })));
+    chips.append(el('button', { class: 'chip' + (S.list === 'all' ? ' on' : ''), type: 'button', onclick: () => { S.list = 'all'; S.savedShown = 50; renderSaved(); } }, t('allSaved')));
+    for (const l of lists) chips.append(el('button', { class: 'chip' + (S.list === l ? ' on' : ''), type: 'button', onclick: () => { S.list = l; S.savedShown = 50; renderSaved(); } }, l, el('small', { text: String(S.saved.filter((s) => (s.lists || []).includes(l)).length) })));
   }
   bar.append(chips);
   if (S.saved.length) bar.append(el('button', { class: 'btn small', type: 'button', onclick: copyAll }, t('copyAll')), el('button', { class: 'btn small', type: 'button', onclick: exportSaved }, t('exportBtn')));
@@ -1063,11 +1063,13 @@ function renderSaved() {
   v.append(bar);
   const items = S.saved.filter((s) => S.list === 'all' || (s.lists || []).includes(S.list));
   const list = el('div', { class: 'list' });
-  for (const s of items) {
+  // 50 at a time: a very long list (an imported file can hold thousands of verses) opens as fast as a short one
+  S.savedShown = Math.max(50, S.savedShown || 50);
+  for (const s of items.slice(0, S.savedShown)) {
     const c = card({ a: s.a, z: s.z });
-    const noteBox = el('textarea', { class: 'field', placeholder: t('notePh'), rows: 2 });
+    const noteBox = el('textarea', { class: 'field', placeholder: t('notePh'), rows: 2, maxlength: LIMITS.note });
     noteBox.value = s.note || '';
-    noteBox.addEventListener('change', () => { s.note = noteBox.value.trim(); store.set('saved', S.saved); });
+    noteBox.addEventListener('change', () => { s.note = noteBox.value.trim().slice(0, LIMITS.note); store.set('saved', S.saved); });
     const listRow = el('div', { class: 'chips', style: 'margin-top:8px' });
     for (const l of s.lists || []) listRow.append(el('button', { class: 'chip soft', type: 'button', title: t('remove'), onclick: () => { s.lists = s.lists.filter((x) => x !== l); store.set('saved', S.saved); renderSaved(); } }, l, ' ×'));
     listRow.append(el('button', { class: 'chip', type: 'button', onclick: () => pickList(s) }, '+ ', t('addToList')));
@@ -1075,6 +1077,7 @@ function renderSaved() {
     list.append(c);
   }
   v.append(list);
+  if (items.length > S.savedShown) v.append(el('div', { class: 'more-row' }, el('button', { class: 'btn', type: 'button', onclick: () => { S.savedShown += 50; renderSaved(); } }, t('showMore'))));
   if (S.saved.length) v.append(el('p', { class: 'credit', text: t('savedHint') }));
 }
 function pickList(s) {
@@ -1083,8 +1086,13 @@ function pickList(s) {
     s.lists = (s.lists || []).includes(l) ? s.lists.filter((x) => x !== l) : [...(s.lists || []), l];
     store.set('saved', S.saved); closeSheet(); renderSaved();
   } }, svg('list'), el('span', { class: 'd', text: l })));
-  const inp = el('input', { class: 'field', placeholder: t('listName'), maxlength: 40 });
-  const add = () => { const n = inp.value.trim(); if (!n) return; s.lists = [...new Set([...(s.lists || []), n])]; store.set('saved', S.saved); closeSheet(); renderSaved(); };
+  const inp = el('input', { class: 'field', placeholder: t('listName'), maxlength: LIMITS.listName });
+  const add = () => {
+    const n = inp.value.replace(/\s+/g, ' ').trim().slice(0, LIMITS.listName).trim();
+    if (!n || (!allLists().includes(n) && allLists().length >= LIMITS.allLists)) return;
+    s.lists = [...new Set([...(s.lists || []), n])].slice(0, LIMITS.lists);
+    store.set('saved', S.saved); closeSheet(); renderSaved();
+  };
   inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
   body.append(el('div', { class: 'keyrow' }, inp, el('button', { class: 'btn primary', type: 'button', onclick: add }, t('newList').replace('…', ''))));
   openSheet(t('lists') + ' · ' + lab(s.a, s.z), body);
@@ -1106,21 +1114,12 @@ async function exportSaved() {
 async function importSaved() {
   const r = await host.openText();
   if (!r || !r.ok) return;
-  let d;
-  try { d = JSON.parse(r.text); } catch (e) { d = null; }
-  if (!d || d.kind !== 'saved-verses' || !Array.isArray(d.verses)) { toast(t('importBad')); return; }
-  let n = 0;
-  for (const v of d.verses) {
-    const a = +v.a, z = +v.z;
-    if (!(a >= 0 && z >= a && z < S.books.count)) continue;
-    const old = S.saved.find((s) => s.a === a && s.z === z);
-    if (old) { old.lists = [...new Set([...(old.lists || []), ...(v.lists || [])])]; if (!old.note && v.note) old.note = String(v.note).slice(0, 2000); continue; }
-    S.saved.push({ a, z, note: String(v.note || '').slice(0, 2000), lists: (v.lists || []).map(String).slice(0, 20), t: +v.t || Date.now() });
-    n++;
-  }
-  S.saved.sort((x, y) => y.t - x.t);
+  // the file can come from anyone: every entry is checked and brought within the app's limits (safe.js)
+  const m = mergeImport(S.saved, r.text, S.books.count);
+  if (!m.ok) { toast(t('importBad')); return; }
+  S.saved = m.saved;
   store.set('saved', S.saved);
-  toast(t('imported', { n }));
+  toast(t('imported', { n: m.added }));
   renderSaved();
 }
 
@@ -1173,9 +1172,13 @@ function renderSettings() {
   key.value = set.yvKey;
   let stat = yvStatusBox(set.yvKey ? YV.info : null);
   const check = el('button', { class: 'btn primary', type: 'button', onclick: async () => {
-    set.yvKey = key.value.trim(); saveSettings();
+    const typed = key.value.trim();
+    set.yvKey = cleanKey(typed); saveSettings();          // a key is 8 to 200 characters without spaces; anything else isn't one
     YV.cache.clear();
-    if (!set.yvKey) return;
+    if (!set.yvKey) {
+      if (typed) { const nb = yvStatusBox({ state: 'bad' }); stat.replaceWith(nb); stat = nb; YV.info = null; store.set('yv', null); }
+      return;
+    }
     check.disabled = true; check.textContent = t('yvChecking');
     const info = await YV.check();
     check.disabled = false; check.textContent = t('yvCheck');
@@ -1267,6 +1270,8 @@ window.WBAndroid._system = () => applyLook();
   applyLook();
   S.meta = await getJSON('data/meta.json');
   S.books = new Books(S.meta);
+  if (S.books.count !== VERSES) S.saved = cleanSaved(S.saved, S.books.count);
+  if (!S.read.x && !(S.books.list[S.read.b] && S.read.c <= S.books.list[S.read.b].chapters.length)) S.read = cleanRead(null);
   refresh();
   document.documentElement.classList.remove('booting');
   host.ready();
