@@ -14,4 +14,6 @@ all public domain; the Ethiopian Bible's other books, shown apart as non-biblica
 Jubilees (1913) and the KJV Apocrypha, and in French P. Giguet's Septuagint (1872), A. Crampon (1923) and a French
 1 Enoch made from R. Laurence's English, all public domain; Strong's dictionaries
 (public domain, JSON edition by Open Scriptures, CC BY-SA); themes and cross references from OpenBible.info (CC BY).
-The NIV and NKJV are not here: the app shows them only with the user's own free YouVersion key.
+The NIV, NKJV and NLT are not among these files: when one of them is chosen, the app asks Witty's text server for
+the chapter being read (the text comes from API.Bible) and shows it with its copyright line. NIV © Biblica, Inc.;
+NKJV © Thomas Nelson; NLT © Tyndale House Foundation. All rights reserved.

@@ -27,9 +27,10 @@ function extraVerse(r, score, lang) {
   const b = extra.books[r[0]], fr = lang === 'fr' && r[4];
   return { x: b.id, c: r[1], v: r[2], text: fr ? r[4] : r[3], lang: fr ? 'fr' : 'en', score };
 }
-// "Tobit 4:15", "1 Enoch 6", "Hénoch 1:9-10", "Susanna 45" → the verses, or null
+// "Tobit 4:15", "1 Enoch 6", "Hénoch 1:9-10", "Susanna 45" → the verses, or null; an article first is skipped
+// ("le livre d’Hénoch", "the book of Enoch", "el libro de Enoc", "l’Ecclésiastique 3")
 function extraRef(text, lang) {
-  const s = fold(text).replace(/(\d)\s*[:.,]\s*(\d)/g, '$1:$2').replace(/\.$/, '');
+  const s = fold(text).replace(/(\d)\s*[:.,]\s*(\d)/g, '$1:$2').replace(/\.$/, '').replace(/^(?:le|la|les|l|the|el|los|las) (?=\S)/, '');
   for (const [name, bi] of extra.names) {
     if (!s.startsWith(name)) continue;
     const m = /^ ?(\d+)?(?::(\d+)(?:\s*[-–]\s*(\d+))?)?$/.exec(s.slice(name.length));
@@ -98,7 +99,9 @@ async function loadData() {
     aliasTheme, words: Engine.readWords(words),
     xrefs: { offsets: new Uint32Array(xb, 8, n + 1), data: new Uint16Array(xb, 8 + 4 * (n + 1), 3 * m) }
   });
-  say({ type: 'ready', ms: Date.now() - t0 });
+  // the other books' names come with "ready": a search typed before it is answered just after, and its card must
+  // already say "1 Hénoch", not "enoch" (1.7.0)
+  say({ type: 'ready', ms: Date.now() - t0, extraBooks: extra.books.map(extraBook) });
 }
 
 // The Reina-Valera 1909 for searching in Spanish: loaded the first time the app is in Spanish

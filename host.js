@@ -1,11 +1,15 @@
 // Witty Bible: what the page asks of the program it runs in (Windows program, Android app, or a browser: the web app
 // for the iPhone, or a plain browser while developing). In the programs the page never goes on the internet: the only
-// online request, for the NIV and NKJV, is made by the program, to api.youversion.com only. The web app makes that same
-// request itself (its page allows api.youversion.com and nothing else).
-import { safeLink, safeFileName, cleanKey } from './safe.js';
+// online request, a chapter of the NIV, NKJV or NLT, is made by the program, to the Witty Bible text server only
+// (online.js). The web app makes that same request itself (its page allows the text server and nothing else).
+import { safeLink, safeFileName } from './safe.js';
+import { TEXT_HOST } from './online.js';
 
 const desktop = window.wittyDesktop;
 const android = window.WittyNative;
+// the only requests to the text server: a chapter of one of the three Bibles, and (the web app) its FUMS report
+const CHAPTER = /^\/v1\/chapter\/(NIV|NKJV|NLT)\/[1-3]?[A-Z]{2,3}\.[1-9][0-9]{0,2}$/;
+const SEEN = /^\/v1\/seen\?(t=[A-Za-z0-9_\-.=]{16,2048}&){1,10}d=[A-Za-z0-9_-]{21}&s=[A-Za-z0-9_-]{21}$/;
 const IOS = /iP(hone|od|ad)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 let seq = 0;
 const pending = new Map();
@@ -26,8 +30,8 @@ function androidCall(method, ...args) {
   });
 }
 
-// What a program hands back for a YouVersion request, brought to one shape: { ok, status, data }. The Android app
-// hands YouVersion's answer over as text, read here (JSON.parse makes plain data of it, nothing else).
+// What a program hands back for a text server request, brought to one shape: { ok, status, data }. The Android app
+// hands the server's answer over as text, read here (JSON.parse makes plain data of it, nothing else).
 function answer(r) {
   const ok = !!r && r.ok === true;
   const out = { ok, status: r && Number.isInteger(r.status) ? r.status : 0, data: null };
@@ -50,27 +54,27 @@ function download(name, text, type) {
 export const host = {
   kind: desktop ? 'desktop' : android ? 'android' : 'web',
 
-  // GET https://api.youversion.com/v1/… with the app key → { ok, status, data } (data: parsed JSON)
-  async youversion(path, key) {
-    if (typeof path !== 'string' || path.length > 600 || !/^\/v1\/[\w./?=&%*,-]+$/.test(path)) return { ok: false, status: 0, error: 'bad request' };
-    key = cleanKey(key);
-    if (!key) return { ok: false, status: 401 };
-    if (desktop) return answer(await desktop.youversion(path, key));
-    if (android) return answer(await androidCall('youversion', path, key));
+  // GET https://<text server>/v1/chapter/NIV/JHN.3 → { ok, status, data } (data: parsed JSON). The web app also sends
+  // API.Bible's count of what is read (/v1/seen, its FUMS rule for web apps); the programs send none.
+  async text(path) {
+    if (typeof path !== 'string' || !(CHAPTER.test(path) || (SEEN.test(path) && path.length <= 12000))) return { ok: false, status: 0, error: 'bad request' };
+    if (desktop || android) {
+      if (!CHAPTER.test(path)) return { ok: false, status: 0, error: 'bad request' };
+      return answer(desktop ? await desktop.text(path) : await androidCall('text', path));
+    }
     try {                                               // the web app (iPhone), and a browser while developing
-      // to api.youversion.com and nowhere else: a redirection is refused (the key would follow it), nothing else is sent
-      const r = await fetch('https://api.youversion.com' + path, { headers: { 'X-YVP-App-Key': key, Accept: 'application/json' },
-        redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
-      if (!r.ok) return { ok: false, status: r.status, data: null };
+      // to the text server and nowhere else: a redirection is refused, no cookie or address of the page goes with it
+      const r = await fetch('https://' + TEXT_HOST + path, { redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+      if (r.status === 204) return { ok: true, status: 204, data: null };
       const body = await r.text();
-      if (body.length > 8e6) return { ok: false, status: 0, error: 'too big' };
+      if (body.length > 2e6) return { ok: false, status: 0, error: 'too big' };
       let data = null;
       try { data = JSON.parse(body); } catch (e) { data = null; }
-      return { ok: true, status: r.status, data };
+      return { ok: r.ok, status: r.status, data: r.ok ? data : null, error: !r.ok && data && typeof data.error === 'string' ? data.error.slice(0, 40) : undefined };
     } catch (e) { return { ok: false, status: 0, error: 'offline' }; }
   },
 
-  // a link opens outside the app (web browser, or the Bible App), and only to the app's two sites (safe.js);
+  // a link opens outside the app (web browser, or the Bible App), and only to the sites safe.js lists;
   // the programs check it again on their side
   open(url) {
     url = safeLink(url);

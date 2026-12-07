@@ -1,7 +1,7 @@
 // Witty Bible: what comes from outside the app is brought back to what the app expects before it is used: a file of
-// saved verses someone imports, what the device kept from last time (it can be damaged), YouVersion's answers, the
-// links handed to the web browser, the words typed or shared. Plain functions (no page needed), so they can be tried
-// with hostile input: node test/security.mjs
+// saved verses someone imports, what the device kept from last time (it can be damaged), the text server's chapters
+// (NIV, NKJV, NLT), the links handed to the web browser, the words typed or shared. Plain functions (no page needed),
+// so they can be tried with hostile input: node test/security.mjs
 
 export const LIMITS = {
   saved: 5000,          // saved verses kept
@@ -14,12 +14,14 @@ export const LIMITS = {
   query: 300,           // letters searched
   importChars: 5e6,     // an imported file
   importEntries: 20000, // entries looked at in an imported file
-  yvContent: 2e6,       // a chapter from YouVersion
-  yvList: 5000          // Bibles in YouVersion's list
+  chapterVerses: 200,   // verses in a chapter from the text server (the longest chapter, Psalm 119, has 176)
+  verseChars: 4000,     // letters in one of its verses
+  rightsChars: 1000     // letters in a Bible's copyright line
 };
 
-// the only places a link may open (in the web browser, or the Bible App): the verse on bible.com, YouVersion's portal
-export const LINK_HOSTS = ['www.bible.com', 'platform.youversion.com'];
+// the only places a link may open (in the web browser, or the Bible App): the verse on bible.com, API.Bible, and the
+// publishers of the NIV, NKJV and NLT (online.js)
+export const LINK_HOSTS = ['www.bible.com', 'api.bible', 'www.biblica.com', 'www.harpercollinschristian.com', 'www.tyndale.com'];
 
 const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u2028\u2029]/g;
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -113,14 +115,8 @@ export function cleanSettings(raw, defaults, versions) {
     theme: pick('theme', ['auto', 'light', 'dark']),
     size: size >= 15 && size <= 26 ? size : defaults.size,
     version: pick('version', versions),
-    red: flag('red'), italics: flag('italics'), headings: flag('headings'), extra: flag('extra'), strong: flag('strong'),
-    yvKey: own(r, 'yvKey') ? cleanKey(r.yvKey) : ''
+    red: flag('red'), italics: flag('italics'), headings: flag('headings'), extra: flag('extra'), strong: flag('strong')
   };
-}
-// a YouVersion app key as it is sent: printable characters without spaces, 8 to 200 of them; anything else is no key
-export function cleanKey(v) {
-  const s = typeof v === 'string' ? v.trim() : '';
-  return /^[\x21-\x7e]{8,200}$/.test(s) ? s : '';
 }
 
 export function cleanQuery(v) {
@@ -161,37 +157,55 @@ export function safeFileName(name) {
   return (s || 'witty-bible-verses') + '.json';
 }
 
-// ------------------------------------------------------------------ YouVersion's answers
-export const yvId = (v) => { const n = whole(v); return n >= 1 && n <= 999999999 ? n : 0; };
-// the list of Bibles: what the app reads of each one
-export function yvList(data) {
-  const list = isObj(data) && Array.isArray(data.data) ? data.data : [];
-  const out = [];
-  for (const x of list.slice(0, LIMITS.yvList)) {
-    if (!isObj(x) || !yvId(x.id)) continue;
-    out.push({ id: yvId(x.id), abbreviation: cleanText(x.abbreviation, 40), localized_title: cleanText(x.localized_title, 200) });
+// ------------------------------------------------------------------ the text server's chapters (NIV, NKJV, NLT)
+// One chapter, as the text server sends it (server/worker.js): { ok, ver, id, verses: [{ n, t, h?, p?, s?, j? }],
+// copyright, fums }. → { verses, copyright, fums } with each verse checked, or null when it isn't that chapter.
+// A verse's words keep only the app's own marks (<j>, <n>, <i> and line breaks: main.js verseNodes); any other "<"
+// becomes "‹", so nothing in them can be taken for a mark.
+const MARKS = /<(\/?)([jni])>/g;
+export function chapterOf(data, ver, id) {
+  if (!isObj(data) || data.ok !== true || data.ver !== ver || data.id !== id || !Array.isArray(data.verses)) return null;
+  const verses = [], seen = new Set();
+  for (const x of data.verses.slice(0, LIMITS.chapterVerses)) {
+    if (!isObj(x)) continue;
+    const n = whole(x.n);
+    if (!(n >= 1 && n <= LIMITS.chapterVerses) || seen.has(n)) continue;
+    const t = typeof x.t === 'string' ? x.t.slice(0, LIMITS.verseChars).replace(CONTROL, '').replace(/\r/g, '')
+      .replace(/<(?!\/?[jni]>)/g, '‹') : '';
+    const j = whole(x.j);
+    if (!t && !(j >= 1 && j < n)) continue;
+    seen.add(n);
+    const v = { n, t: balanced(t) };
+    const h = cleanText(x.h, 300).replace(/\s+/g, ' ').trim();
+    if (h) v.h = h;
+    if (x.p === 1) v.p = 1;
+    if (x.s === 1 || x.s === 2) v.s = x.s;
+    if (j >= 1 && j < n) v.j = j;
+    verses.push(v);
+  }
+  if (!verses.length) return null;
+  verses.sort((a, b) => a.n - b.n);
+  const fums = typeof data.fums === 'string' && /^[A-Za-z0-9_\-.=]{16,2048}$/.test(data.fums) ? data.fums : '';
+  return { verses, copyright: cleanText(data.copyright, LIMITS.rightsChars).replace(/\s+/g, ' ').trim(), fums };
+}
+// marks that close what they open, in order; a stray one is dropped (the page then shows plain words)
+function balanced(t) {
+  const open = [];
+  return t.replace(MARKS, (m, close, k) => {
+    if (!close) { if (open.length >= 4) return ''; open.push(k); return m; }
+    if (open[open.length - 1] === k) { open.pop(); return m; }
+    return '';
+  }) + open.reverse().map((k) => `</${k}>`).join('');
+}
+// The copyright lines the text server sent last, kept on the device: { NIV, NKJV, NLT } → a line, or nothing
+export function cleanRights(v) {
+  const out = {};
+  if (!isObj(v)) return out;
+  for (const ver of ['NIV', 'NKJV', 'NLT']) {
+    const s = cleanText(v[ver], LIMITS.rightsChars).replace(/\s+/g, ' ').trim();
+    if (s) out[ver] = s;
   }
   return out;
 }
-// one Bible's details
-export function yvMeta(data) {
-  const d = isObj(data) ? data : {};
-  return { localized_title: cleanText(d.localized_title, 200), copyright: cleanText(d.copyright, 2000), promotional_content: cleanText(d.promotional_content, 2000) };
-}
-// a passage's text or HTML: text of a reasonable size, or null
-export function yvContent(data) {
-  const c = isObj(data) ? data.content : null;
-  return typeof c === 'string' && c.length <= LIMITS.yvContent ? c : null;
-}
-// what the app kept about the key (which of the NIV and NKJV it can show)
-export function cleanYvInfo(v) {
-  if (!isObj(v) || v.state !== 'ok') return null;
-  const out = { state: 'ok', checked: cleanTime(v.checked, 0) };
-  for (const ver of ['NIV', 'NKJV']) {
-    const x = isObj(v[ver]) ? v[ver] : {};
-    const id = yvId(x.id);
-    out[ver] = id ? { id, title: cleanText(x.title, 200) || ver, copyright: cleanText(x.copyright, 600) }
-      : { id: 0, missing: x.missing === 'licence' ? 'licence' : 'offered' };
-  }
-  return out;
-}
+// The random number API.Bible's count (FUMS) knows this device by, in the web app: 21 letters, digits, - or _
+export const anonId = (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{21}$/.test(v) ? v : '');

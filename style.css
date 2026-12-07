@@ -226,6 +226,15 @@ main { max-width: 880px; margin: 0 auto; padding: 0 18px calc(40px + var(--botto
 .vers .vrow .vh { display: flex; align-items: center; gap: 8px; }
 .vers .vrow .vh b { font-family: var(--f-head); font-weight: 600; color: var(--accent-text); }
 .vers .vrow .vh span { color: var(--muted); font-size: 13px; flex: 1; }
+/* the NIV, NKJV and NLT: their copyright (Settings, and the sheet a "Copyright" link opens) */
+.rights { margin-top: 8px; }
+.rights .vrow { border-top: 1px solid var(--line); padding: 10px 0 4px; }
+.rights .vrow .vh { display: flex; align-items: baseline; gap: 8px; }
+.rights .vrow .vh b { font-family: var(--f-head); font-weight: 600; color: var(--accent-text); }
+.rights .vrow .vh span { color: var(--muted); font-size: 13px; }
+.rights .vrow .small { color: var(--muted); margin: 4px 0 2px; }
+.rights .vrow .linkish { margin-left: -6px; font-size: 13.5px; }
+.credit .linkish { font-size: inherit; padding: 2px 4px; }
 .books h3 { font-family: var(--f-head); font-size: 13px; letter-spacing: .6px; text-transform: uppercase; color: var(--muted); margin: 14px 0 8px; }
 .bookgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px; }
 .bookgrid button, .chgrid button { border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 8px 10px; text-align: left; font-weight: 500; }

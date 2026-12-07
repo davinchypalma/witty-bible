@@ -1,8 +1,9 @@
 // Witty Bible: the app (search, themes, reader, my verses, settings). Same page on Windows and Android.
 import { host } from './host.js';
 import { ICON } from './icons.js';
-import { ICONS, INERT, ownScript } from './trust.js';
-import { LIMITS, cleanSaved, mergeImport, cleanSettings, cleanKey, cleanQuery, cleanRecent, cleanRead, cleanYvInfo, yvId, yvList, yvMeta, yvContent } from './safe.js';
+import { ICONS, ownScript } from './trust.js';
+import { LIMITS, cleanSaved, mergeImport, cleanSettings, cleanQuery, cleanRecent, cleanRead, chapterOf, cleanRights, anonId } from './safe.js';
+import { ONLINE, RIGHTS, API_BIBLE } from './online.js';
 import { t, tIn, setLang, getLang } from './i18n.js';
 import { Books } from './engine/refs.js';
 import { THEMES, GROUPS } from './engine/themes.js';
@@ -25,9 +26,9 @@ const store = {
 // Reina-Valera 1909 on a Spanish one, KJV otherwise.
 const DEVICE = (navigator.language || '').slice(0, 2).toLowerCase();
 const DEFAULTS = { lang: 'auto', theme: 'auto', size: 19, version: DEVICE === 'fr' ? 'LSG' : DEVICE === 'es' ? 'RV1909' : 'KJV', red: true,
-  italics: true, headings: true, yvKey: '', extra: true, strong: true };
+  italics: true, headings: true, extra: true, strong: true };
 const OFFLINE = ['KJV', 'BSB', 'UKJV', 'NHEB', 'DBY', 'LSG', 'JND', 'MAR', 'CRA', 'PGR', 'RV1909', 'RV1865'];
-const ALL = ['KJV', 'NKJV', 'NIV', 'BSB', 'UKJV', 'NHEB', 'DBY', 'LSG', 'JND', 'MAR', 'CRA', 'PGR', 'RV1909', 'RV1865'];
+const ALL = ['KJV', 'NKJV', 'NIV', 'NLT', 'BSB', 'UKJV', 'NHEB', 'DBY', 'LSG', 'JND', 'MAR', 'CRA', 'PGR', 'RV1909', 'RV1865'];
 const VERSES = 31102;                                           // verses in the Bible (KJV numbering)
 // What the device kept from last time is checked before it is used (safe.js): a damaged or altered store can't
 // break the app, it only loses what was damaged.
@@ -45,7 +46,7 @@ const bibleLang = (v) => (FRENCH.has(v) ? 'fr' : SPANISH.has(v) ? 'es' : 'en');
 // the Bible of the app's language, to show when the one chosen can't (online only, or a verse it doesn't have)
 const homeBible = () => ({ fr: 'LSG', es: 'RV1909' })[getLang()] || 'BSB';
 const STRONG = new Set(['DBY', 'JND']);                         // with Strong's numbers: tap a word for its Hebrew or Greek
-const BIBLE_COM = { KJV: 1, NKJV: 114, NIV: 111, BSB: 3034, LSG: 93 };
+const BIBLE_COM = { NKJV: 114, NIV: 111, NLT: 116 };                // the online Bibles on bible.com (YouVersion)
 const $ = (id) => document.getElementById(id);
 
 // ------------------------------------------------------------------ small helpers
@@ -157,120 +158,81 @@ function verseNodes(markup, strong = false) {
   return frag;
 }
 
-// ------------------------------------------------------------------ YouVersion (NIV, NKJV)
-const YV = {
-  info: cleanYvInfo(store.get('yv', null)),   // { NIV: { id, title, copyright } | { id: 0, missing }, NKJV: …, checked, state }
-  cache: new Map(),                      // passage texts, only while the app is open
-  enc: (s) => s.replace(/\[/g, '%5B').replace(/\]/g, '%5D'),
-  has(ver) { return !!(set.yvKey && this.info && (ver === 'NIV' || ver === 'NKJV') && this.info[ver] && this.info[ver].id); },
-  busy: 0, line: [],
+// ------------------------------------------------------------------ the NIV, NKJV and NLT (online)
+// They come from the Witty Bible text server (online.js), one chapter at a time; the server holds the API.Bible key,
+// the app has none. What it sends is checked (safe.js) and kept only while the app is open: nothing of these Bibles
+// is written on the device. The web app also tells API.Bible what was shown (FUMS, API.Bible's rule for web apps):
+// the chapter's token, a random number for the device and one for this visit. The Windows and Android apps don't.
+const ID_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(21)), (b) => ID_CHARS[b & 63]).join('');
+const SESSION = randomId();
+const TX = {
+  cache: new Map(),                               // 'NIV:JHN.3' → { ok, verses: Map(n → { text, head, para, start, joined }), fums }
+  rights: cleanRights(store.get('rights', null)), // the copyright lines the server sent last (not Scripture: kept)
+  busy: 0, line: [], toSend: [], shown: new Map(), timer: 0,
   async get(path) {
     if (this.busy >= 4) await new Promise((r) => this.line.push(r));
     this.busy++;
-    try { return await host.youversion(this.enc(path), cleanKey(set.yvKey)); }
+    try { return await host.text(path); }
     finally { this.busy--; const next = this.line.shift(); if (next) next(); }
   },
-  async check() {
-    const fields = '&fields[]=id&fields[]=abbreviation&fields[]=localized_title&page_size=*';
-    const r = await this.get('/v1/bibles?language_ranges[]=en' + fields);
-    if (!r.ok) return { state: r.status === 401 || r.status === 403 ? 'bad' : r.status === 0 ? 'offline' : 'error', status: r.status };
-    const list = yvList(r.data);                        // YouVersion's answers are read through safe.js: sizes and kinds checked
-    const pick = (ab, title) => list.find((x) => x.abbreviation.toUpperCase() === ab) ||
-      list.find((x) => x.localized_title.toLowerCase() === title);
-    const info = { state: 'ok', checked: Date.now() };
-    let all = null;
-    for (const [ver, title] of [['NIV', 'new international version'], ['NKJV', 'new king james version']]) {
-      const v = pick(ver, title);
-      if (v) {
-        const meta = await this.get(`/v1/bibles/${v.id}`);
-        const d = yvMeta(meta.ok ? meta.data : null);
-        info[ver] = { id: v.id, title: d.localized_title || v.localized_title || ver, copyright: (d.copyright.trim() || d.promotional_content.trim()).slice(0, 600) };
-      } else {
-        if (!all) {
-          const a = await this.get('/v1/bibles?language_ranges[]=en&all_available=true' + fields);
-          all = a.ok ? yvList(a.data) : [];
-        }
-        const exists = all.find((x) => x.abbreviation.toUpperCase() === ver);
-        info[ver] = { id: 0, missing: exists ? 'licence' : 'offered' };
-      }
-    }
-    this.info = cleanYvInfo(info);
-    store.set('yv', this.info);
-    return this.info;
-  },
-  // → { ok, text } plain text of a passage (one chapter at a time)
-  async passage(ver, a, z) {
-    const key = ver + ':' + a + '-' + z;
-    if (this.cache.has(key)) return this.cache.get(key);
-    const usfm = S.books.usfm(a, z);
-    const r = await this.get(`/v1/bibles/${yvId(this.info[ver].id)}/passages/${usfm}?format=text`);
-    const content = r.ok ? yvContent(r.data) : null;
-    const out = content !== null ? { ok: true, text: content.replace(/\s+/g, ' ').trim() } : { ok: false, status: r.status };
-    if (out.ok) this.cache.set(key, out);
-    return out;
-  },
-  // A chapter for the reader → { ok, verses: Map(n → { text, head }) }
+  // A chapter → { ok, verses } or { ok: false, status, error } (status 0: no connection)
   async chapter(ver, b, c) {
-    const key = ver + ':ch:' + b + ':' + c;
-    if (this.cache.has(key)) return this.cache.get(key);
-    const r = await this.get(`/v1/bibles/${yvId(this.info[ver].id)}/passages/${S.books.list[b].usfm}.${c}?format=html&include_headings=true&include_notes=false`);
-    const content = r.ok ? yvContent(r.data) : null;
-    if (content === null) return { ok: false, status: r.status };
-    // YouVersion's HTML is only ever read: parsed in a document apart, which runs no script and loads nothing, and
-    // only its words are taken (below), as text. None of its markup reaches the page.
-    const doc = new DOMParser().parseFromString(INERT.createHTML(content), 'text/html');
-    const verses = new Map();
-    let cur = 0, head = '', brk = null;        // brk: a block began → the next words start a new line or paragraph
-    const add = (s) => {
-      if (!cur) return;
-      const v = verses.get(cur) || { text: '', head: '' };
-      if (brk && s.trim()) {
-        if (v.text.trim()) v.text += '\n' + (brk.level >= 2 ? '\t' : '');
-        else if (brk.para) v.para = true;
-        else v.start = brk.level;
-        brk = null;
-      }
-      v.text += s;
-      verses.set(cur, v);
-    };
-    const walk = (node) => {
-      for (const ch of node.childNodes) {
-        if (ch.nodeType === 3) { add(ch.nodeValue); continue; }
-        if (ch.nodeType !== 1) continue;
-        const cls = ch.className || '';
-        if (/\byv-vlbl\b|\byv-n\b|\bnote\b|\bf\b|\bx\b/.test(cls) || ch.tagName === 'SCRIPT' || ch.tagName === 'STYLE') continue;
-        if (/\b(s\d?|ms\d?|mr|sp|qa|yv-h)\b/.test(cls)) { head = ch.textContent.trim(); continue; }
-        if (/\br\b/.test(cls)) continue;
-        if (ch.matches('.yv-v[v]')) {
-          cur = parseInt(ch.getAttribute('v'), 10) || cur;
-          const v = verses.get(cur) || { text: '', head: '' };
-          if (head) { v.head = head; head = ''; }
-          verses.set(cur, v);
-          walk(ch);
-          continue;
-        }
-        if (/^(DIV|P)$/.test(ch.tagName) && cls) {
-          const poetry = /\b(q\d?|qm\d?|li\d?|qr|qc|pi\d?)\b/.test(cls);
-          brk = { para: !poetry, level: /\b(q[2-4]|qm[2-4]|li[2-4])\b/.test(cls) ? 2 : 1 };
-        }
-        walk(ch);
-      }
-    };
-    walk(doc.body);
-    for (const v of verses.values()) v.text = v.text.replace(/[  ]+/g, ' ').replace(/ *\n */g, '\n').trim();
-    const out = { ok: true, verses };
-    this.cache.set(key, out);
+    const id = `${S.books.list[b].usfm}.${c}`, key = ver + ':' + id;
+    let out = this.cache.get(key);
+    if (!out) {
+      const r = await this.get(`/v1/chapter/${ver}/${id}`);
+      const d = r.ok ? chapterOf(r.data, ver, id) : null;
+      if (!d) return { ok: false, status: r.ok ? 502 : r.status, error: r.error || '' };
+      out = { ok: true, verses: new Map(d.verses.map((v) => [v.n, { text: v.t, head: v.h || '', para: !!v.p, start: v.s || 0, joined: v.j || 0 }])), fums: d.fums };
+      if (this.cache.size >= 60) this.cache.delete(this.cache.keys().next().value);
+      this.cache.set(key, out);
+      if (d.copyright && this.rights[ver] !== d.copyright) { this.rights[ver] = d.copyright; store.set('rights', this.rights); }
+    }
+    this.seen(out.fums);
     return out;
   },
-  credit(ver) {
-    const i = this.info && (ver === 'NIV' || ver === 'NKJV') && this.info[ver];
-    return i && i.copyright ? i.copyright : '';
+  credit(ver) { return this.rights[ver] || (RIGHTS[ver] ? RIGHTS[ver].line : ''); },
+  link(ver, a, z) { return `https://www.bible.com/bible/${BIBLE_COM[ver] || 111}/${S.books.usfm(a, z)}.${ver}`; },
+  // FUMS, the web app only: a chapter shown counts once in ten minutes; the reports leave a few at a time
+  seen(token) {
+    if (host.kind !== 'web' || !token) return;
+    const now = Date.now();
+    if (now - (this.shown.get(token) || 0) < 6e5) return;
+    this.shown.set(token, now);
+    this.toSend.push(token);
+    if (!this.timer) this.timer = setTimeout(() => this.flush(), 2000);
   },
-  link(ver, a, z) {
-    const id = BIBLE_COM[ver] || 1;
-    return `https://www.bible.com/bible/${id}/${S.books.usfm(a, z)}.${ver === 'LSG' ? 'LSG' : ver}`;
+  flush() {
+    this.timer = 0;
+    const ts = this.toSend.splice(0, 10);
+    if (!ts.length) return;
+    let dev = anonId(store.get('fumsDevice', ''));
+    if (!dev) { dev = randomId(); store.set('fumsDevice', dev); }
+    host.text('/v1/seen?' + ts.map((x) => 't=' + x).join('&') + `&d=${dev}&s=${SESSION}`).catch(() => {});
+    if (this.toSend.length) this.timer = setTimeout(() => this.flush(), 2000);
   }
 };
+// API.Bible's terms (section 7): where the NIV, NKJV or NLT is shown, its copyright line, a link to the full copyright
+// information, and (its free plan) a link to API.Bible
+function rightsLine(ver) {
+  return el('p', { class: 'credit' }, `${ver}: ${TX.credit(ver)} `,
+    el('button', { class: 'linkish', type: 'button', onclick: showRights }, t('txRights')), ' · ',
+    el('button', { class: 'linkish', type: 'button', onclick: () => host.open(API_BIBLE) }, t('txFrom')));
+}
+function rightsList() {
+  const box = el('div', { class: 'rights' });
+  for (const v of ONLINE) {
+    box.append(el('div', { class: 'vrow' },
+      el('div', { class: 'vh' }, el('b', { text: v }), el('span', { text: t('versionNames')[v] })),
+      el('div', { class: 'small', text: TX.credit(v) }),
+      el('button', { class: 'linkish', type: 'button', onclick: () => host.open(RIGHTS[v].site) }, RIGHTS[v].holder)));
+  }
+  box.append(el('p', { class: 'small', style: 'margin:10px 0 0' }, t('txThrough'), ' ',
+    el('button', { class: 'linkish', type: 'button', onclick: () => host.open(API_BIBLE) }, 'API.Bible')));
+  return box;
+}
+function showRights() { openSheet(t('txRightsTitle'), rightsList()); }
 
 // The text of verses a…z in a version → { ver, markup | plain, note, missing }
 async function verseText(ver, a, z) {
@@ -292,22 +254,26 @@ async function verseText(ver, a, z) {
     }
     return { ver, markup: parts.join(' ') };
   }
-  const alt = homeBible();
-  const fallback = async (note, reason) => { const r = await verseText(alt, a, z); r.note = note; r.reason = reason; r.link = YV.link(ver, a, z); return r; };
-  if (!set.yvKey) return fallback(t('needKey', { v: ver }), 'key');
-  if (!YV.has(ver)) return fallback(t('notLicensed', { v: ver, alt }), 'licence');
-  // one chapter at a time (the API's rule)
+  // when it can't be shown: the Bible of the app's language instead (or the KJV, should that one lack the verse too),
+  // said with the name of the Bible really shown
+  const fallback = async (key, reason) => { const r = await verseText(homeBible(), a, z); r.note = t(key, { v: ver, alt: r.ver }); r.reason = reason; r.link = TX.link(ver, a, z); return r; };
+  // the NIV, NKJV or NLT: from the chapter (or chapters) the verses are in
   const pieces = [];
   let i = a;
   while (i <= z) {
     const loc = S.books.locate(i);
-    const end = Math.min(z, S.books.chapterRange(loc.b, loc.c)[1]);
-    const r = await YV.passage(ver, i, end);
-    if (!r.ok) return fallback(r.status === 0 ? t('needNet', { v: ver, alt }) : t('notLicensed', { v: ver, alt }), r.status === 0 ? 'net' : 'licence');
-    pieces.push(r.text);
+    const [s, e] = S.books.chapterRange(loc.b, loc.c);
+    const end = Math.min(z, e);
+    const r = await TX.chapter(ver, loc.b, loc.c);
+    if (!r.ok) return fallback(r.status === 0 ? 'needNet' : 'txDown', r.status === 0 ? 'net' : 'down');
+    for (let k = i; k <= end; k++) {
+      const x = r.verses.get(k - s + 1);
+      if (x && x.text) pieces.push(z > a ? `\u0000${k - s + 1}\u0000` + x.text : x.text);
+    }
     i = end + 1;
   }
-  return { ver, plain: pieces.join(' '), credit: YV.credit(ver) };
+  if (!pieces.length) return fallback('notInVer', 'missing');
+  return { ver, markup: pieces.join(' '), online: true };
 }
 function fillText(box, r) {
   box.textContent = '';
@@ -342,7 +308,7 @@ function startWorker() {
   worker = new Worker(ownScript('engine/worker.js'), { type: 'module' });
   worker.onmessage = (e) => {
     const m = e.data || {};
-    if (m.type === 'ready') { S.ready = true; status(); if (!S.votd) loadVotd(); ask({ type: 'extraBooks' }).then((r) => { S.extraBooks = r.books || []; }); }
+    if (m.type === 'ready') { S.ready = true; S.extraBooks = Array.isArray(m.extraBooks) ? m.extraBooks : []; status(); if (!S.votd) loadVotd(); }
     else if (m.type === 'ai') { S.ai = 'ok'; status(); if (S.lastQuery && S.results && !S.results.ai) runSearch(S.lastQuery, false); }
     else if (m.type === 'ai-error') { S.ai = 'off'; status(); console.warn('AI search off:', m.message); }
     else if (m.type === 'fatal') { $('status').textContent = m.message; }
@@ -415,15 +381,11 @@ function versionPicker() {
     body.append(el('h3', { class: 'vgroup', text: title }));
     for (const v of list) {
       const online = !OFFLINE.includes(v);
-      const ready = !online || YV.has(v);
-      body.append(el('button', { class: 'opt' + (set.version === v ? ' on' : ''), type: 'button', onclick: () => {
-        useVersion(v);
-        if (online && !ready) toast(t('needKey', { v }));
-      } }, el('b', { text: v }), el('span', { class: 'd' }, t('versionNames')[v],
-        el('small', { text: online ? `${t('online')} · YouVersion${ready ? '' : ' · ' + t('setUp')}` : t('offline') + (STRONG.has(v) ? ' · ' + t('withStrong') : '') }))));
+      body.append(el('button', { class: 'opt' + (set.version === v ? ' on' : ''), type: 'button', onclick: () => useVersion(v) },
+        el('b', { text: v }), el('span', { class: 'd' }, t('versionNames')[v],
+        el('small', { text: online ? `${t('online')} · API.Bible` : t('offline') + (STRONG.has(v) ? ' · ' + t('withStrong') : '') }))));
     }
   }
-  if (!set.yvKey) body.append(el('div', { class: 'more-row' }, el('button', { class: 'btn small', type: 'button', onclick: () => setView('settings') }, t('setUp'))));
   openSheet(t('chooseVersion'), body);
 }
 
@@ -443,16 +405,15 @@ async function showVersions(a, z) {
       if (r.ver !== v && !OFFLINE.includes(v)) {
         // not available here: say why, and offer YouVersion; never another version's words under this name
         txt.className = 'note-line';
-        txt.textContent = t(r.reason === 'key' ? 'needKey' : r.reason === 'net' ? 'needNetHere' : 'notLicensedHere', { v });
-        txt.append(el('button', { class: 'linkish', type: 'button', onclick: () => host.open(YV.link(v, a, z)) }, t('openYV')));
-        if (!set.yvKey) txt.append(el('button', { class: 'linkish', type: 'button', onclick: () => setView('settings') }, t('setUp')));
+        txt.textContent = t(r.reason === 'net' ? 'needNetHere' : r.reason === 'missing' ? 'notInHere' : 'txDownHere', { v });
+        txt.append(el('button', { class: 'linkish', type: 'button', onclick: () => host.open(TX.link(v, a, z)) }, t('openYV')));
         return;
       }
       fillText(txt, r);
       if (r.ver !== v) txt.prepend(el('div', { class: 'note-line', text: r.note || '' }));
       head.append(el('button', { class: 'act', type: 'button', onclick: async () => { await host.copy(copyLine(r, a, z)); toast(t('copied')); } }, svg('copy'), el('span', { text: t('copy') })));
-      if (!OFFLINE.includes(v)) head.append(el('button', { class: 'act', type: 'button', title: t('openYV'), onclick: () => host.open(YV.link(v, a, z)) }, svg('open')));
-      if (r.credit) row.append(el('div', { class: 'credit', text: r.credit }));
+      if (!OFFLINE.includes(v)) head.append(el('button', { class: 'act', type: 'button', title: t('openYV'), onclick: () => host.open(TX.link(v, a, z)) }, svg('open')));
+      if (r.online) row.append(rightsLine(v));
     });
   }
 }
@@ -463,6 +424,7 @@ async function showRelated(a, z) {
   const box = el('div', { class: 'list' });
   openSheet(t('relatedTitle') + ' · ' + lab(a, z), items.length ? box : el('p', { class: 'empty', text: t('relatedNone') }));
   for (const it of items) box.append(card(it, { compact: true }));
+  if (items.length && ONLINE.includes(set.version)) box.append(rightsLine(set.version));
 }
 
 // ------------------------------------------------------------------ verse cards
@@ -502,7 +464,6 @@ function card(it, opts = {}) {
     if (r.note) {
       note.hidden = false; note.textContent = r.note;
       if (r.link) note.append(el('button', { class: 'linkish', type: 'button', onclick: () => host.open(r.link) }, t('openYV')));
-      if (!set.yvKey && !OFFLINE.includes(ver)) note.append(el('button', { class: 'linkish', type: 'button', onclick: () => setView('settings') }, t('setUp')));
     }
   }).catch((err) => { box.textContent = String(err); });
   return c;
@@ -633,7 +594,7 @@ function renderResults() {
   if (R.items.length > S.shown) {
     box.append(el('div', { class: 'more-row' }, el('button', { class: 'btn', type: 'button', onclick: () => { S.shown += 20; renderResults(); } }, t('showMore'))));
   }
-  if (!OFFLINE.includes(set.version) && YV.has(set.version)) box.append(el('p', { class: 'credit', text: t('yvCredit', { v: set.version }) + ' ' + YV.credit(set.version) }));
+  if (ONLINE.includes(set.version)) box.append(rightsLine(set.version));
   if (xs && R.extraPlace !== 'top') box.append(xs);
 }
 
@@ -738,6 +699,7 @@ function renderHome() {
   const pb = pwaHome();
   if (pb) home.append(pb);
   if (S.votd) home.append(card({ a: S.votd.a, z: S.votd.z, hint: themeName(S.votd.theme) }, { title: t('votd'), cls: 'votd' }));
+  if (S.votd && ONLINE.includes(set.version)) home.append(rightsLine(set.version));
   if (S.recent.length) {
     home.append(el('div', { class: 'section-title' }, t('recent'), ' ', el('button', { class: 'linkish', type: 'button', onclick: () => { S.recent = []; store.set('recent', []); renderHome(); } }, t('clearRecent'))));
     home.append(el('div', { class: 'chips' }, S.recent.map((q) => el('button', { class: 'chip', type: 'button', onclick: () => { $('q').value = q; $('qClear').hidden = false; runSearch(q); } }, q))));
@@ -915,17 +877,12 @@ async function renderReader() {
   art.append(body);
   let source = null, useVer = ver;
   if (!OFFLINE.includes(ver)) {
-    if (YV.has(ver)) {
-      body.append(el('p', { class: 'muted', text: t('loadingVerse', { v: ver }) }));
-      const r = await YV.chapter(ver, b, c);
-      if (my !== readSeq) return;
-      body.textContent = '';
-      if (r.ok) source = { online: r.verses };
-      else { useVer = homeBible(); body.append(el('div', { class: 'banner', text: t(r.status === 0 ? 'needNet' : 'notLicensed', { v: ver, alt: useVer }) })); }
-    } else {
-      useVer = homeBible();
-      body.append(el('div', { class: 'banner' }, el('span', { class: 'grow', text: t('needKey', { v: ver }) }), el('button', { class: 'btn small', type: 'button', onclick: () => setView('settings') }, t('setUp'))));
-    }
+    body.append(el('p', { class: 'muted', text: t('loadingVerse', { v: ver }) }));
+    const r = await TX.chapter(ver, b, c);
+    if (my !== readSeq) return;
+    body.textContent = '';
+    if (r.ok) source = { online: r.verses };
+    else { useVer = homeBible(); body.append(el('div', { class: 'banner', text: t(r.status === 0 ? 'needNet' : 'txDown', { v: ver, alt: useVer }) })); }
   }
   if (!source) {
     source = await text(useVer);
@@ -939,8 +896,8 @@ async function renderReader() {
     let markup = '', plain = null, head = '', title = '';
     if (source.online) {
       const x = source.online.get(v);
-      plain = x ? x.text : '';
-      head = x ? x.head : '';
+      plain = x ? x.text : null;                   // null: this Bible has no such verse (a dash, below)
+      head = x && set.headings ? x.head : '';
     } else {
       markup = source.text[i] || '';
       head = set.headings ? (source.heads && source.heads[i]) || '' : '';
@@ -953,7 +910,7 @@ async function renderReader() {
     else if (x && x.para && p.childNodes.length) { p = el('p'); body.append(p); }
     else if (x && x.start && p.childNodes.length) { p.append(el('br')); if (x.start >= 2) p.append(el('span', { style: 'display:inline-block;width:1.6em' })); }
     const span = el('span', { class: 'v', 'data-i': i }, el('span', { class: 'vn', text: v }));
-    if (plain !== null) span.append(verseNodes(plain));
+    if (plain !== null) span.append(verseNodes(plain));     // (verses joined to the one before: no words of their own)
     else if (markup) span.append(verseNodes(markup, strongOn));
     else span.append(el('span', { class: 'missing', text: '—' }));
     span.append(' ');
@@ -966,7 +923,12 @@ async function renderReader() {
     });
     p.append(span);
   }
-  if (source.online) art.append(el('p', { class: 'credit', text: t('yvCredit', { v: ver }) + ' ' + YV.credit(ver) }));
+  if (source.online) {
+    // verses this Bible numbers beyond the King James count (3 John 1:15, Revelation 12:18): read, not selectable
+    const last = e - s + 1;
+    for (const [n, x] of source.online) if (n > last && x.text) p.append(el('span', { class: 'v' }, el('span', { class: 'vn', text: n }), verseNodes(x.text), ' '));
+    art.append(rightsLine(ver));
+  }
   art.append(el('p', { class: 'readhint', text: t(strongOn ? 'readHintStrong' : 'readHint') }));
   if (S.flash >= 0) {
     const target = art.querySelector(`.v[data-i="${S.flash}"]`);
@@ -1078,6 +1040,7 @@ function renderSaved() {
   }
   v.append(list);
   if (items.length > S.savedShown) v.append(el('div', { class: 'more-row' }, el('button', { class: 'btn', type: 'button', onclick: () => { S.savedShown += 50; renderSaved(); } }, t('showMore'))));
+  if (S.saved.length && ONLINE.includes(set.version)) v.append(rightsLine(set.version));
   if (S.saved.length) v.append(el('p', { class: 'credit', text: t('savedHint') }));
 }
 function pickList(s) {
@@ -1135,18 +1098,6 @@ function sw(value, onchange) {
   i.addEventListener('change', () => onchange(i.checked));
   return i;
 }
-function yvStatusBox(info) {
-  const box = el('div', { class: 'ystat' + (info && info.state === 'ok' ? ' ok' : ''), hidden: !info });
-  if (!info) return box;
-  if (info.state === 'ok') {
-    box.append(el('div', { text: t('yvOk') }));
-    for (const v of ['NIV', 'NKJV']) {
-      const x = info[v] || {};
-      box.append(el('div', { text: x.id ? '✓ ' + t('yvHas', { v }) : x.missing === 'licence' ? '• ' + t('yvNoLicence', { v }) : '• ' + t('yvNotOffered', { v }) }));
-    }
-  } else box.append(el('div', { text: info.state === 'bad' ? t('yvBad') : info.state === 'offline' ? t('yvOffline') : `${t('yvBad')} (${info.status || ''})` }));
-  return box;
-}
 function renderSettings() {
   const v = $('view-settings');
   v.textContent = '';
@@ -1167,34 +1118,12 @@ function renderSettings() {
     el('label', { class: 'row' }, el('span', { class: 'lab' }, t('xSetting'), el('small', { class: 'sub', text: t('xSettingSub') })),
       sw(set.extra !== false, (x) => { set.extra = x; saveSettings(); }))
   ));
-  // NIV and NKJV
-  const key = el('input', { class: 'field', type: 'text', placeholder: t('yvKeyPh'), spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off' });
-  key.value = set.yvKey;
-  let stat = yvStatusBox(set.yvKey ? YV.info : null);
-  const check = el('button', { class: 'btn primary', type: 'button', onclick: async () => {
-    const typed = key.value.trim();
-    set.yvKey = cleanKey(typed); saveSettings();          // a key is 8 to 200 characters without spaces; anything else isn't one
-    YV.cache.clear();
-    if (!set.yvKey) {
-      if (typed) { const nb = yvStatusBox({ state: 'bad' }); stat.replaceWith(nb); stat = nb; YV.info = null; store.set('yv', null); }
-      return;
-    }
-    check.disabled = true; check.textContent = t('yvChecking');
-    const info = await YV.check();
-    check.disabled = false; check.textContent = t('yvCheck');
-    const nb = yvStatusBox(info); stat.replaceWith(nb); stat = nb;
-    if (info.state !== 'ok' && info.state !== 'offline') { YV.info = null; store.set('yv', null); }
-  } }, t('yvCheck'));
-  const remove = el('button', { class: 'btn', type: 'button', onclick: () => { set.yvKey = ''; saveSettings(); YV.info = null; store.set('yv', null); YV.cache.clear(); renderSettings(); } }, t('yvRemove'));
+  // NIV, NKJV and NLT: nothing to set up; where they come from, what is sent, their copyright
   v.append(el('div', { class: 'panel' },
-    el('h2', { text: t('yvTitle') }),
-    el('p', { class: 'small muted', style: 'margin:0', text: t('yvExplain') }),
-    el('div', { class: 'keyrow' }, key, check, set.yvKey ? remove : null),
-    stat,
-    el('details', { open: !set.yvKey }, el('summary', { style: 'cursor:pointer;font-weight:600;margin-top:12px', text: t('yvSteps') }),
-      el('ol', { class: 'steps' }, el('li', { text: t('yvStep1') }), el('li', { text: t('yvStep2') }), el('li', { text: t('yvStep3') }), el('li', { text: t('yvStep4') })),
-      el('button', { class: 'btn small', type: 'button', onclick: () => host.open('https://platform.youversion.com/') }, svg('open'), ' ', t('yvOpenPortal')))
-  ));
+    el('h2', { text: t('txTitle') }),
+    el('p', { class: 'small muted', style: 'margin:0', text: t('txExplain') }),
+    host.kind === 'web' ? el('p', { class: 'small muted', style: 'margin:8px 0 0', text: t('txFums') }) : null,
+    rightsList()));
   // the web app: use without internet
   const pp = pwaPanel();
   if (pp) v.append(pp);
@@ -1278,8 +1207,10 @@ window.WBAndroid._system = () => applyLook();
   startPWA();
   text(set.version === 'LSG' ? 'LSG' : 'KJV');
   if (OFFLINE.includes(set.version)) text(set.version);
-  // a key saved earlier: check it again now and then (licences can change), quietly
-  if (set.yvKey && (!YV.info || Date.now() - (YV.info.checked || 0) > 7 * 864e5)) YV.check().catch(() => {});
+  // 1.7.0: no YouVersion key any more. What an earlier version kept of it is taken off the device.
+  const before = store.get('settings', null);
+  if (before && typeof before === 'object' && Object.prototype.hasOwnProperty.call(before, 'yvKey')) saveSettings();
+  try { localStorage.removeItem('wb.yv'); } catch (e) { /* nothing kept */ }
   // for automated tests
-  window.WB = { S, set, runSearch, runTheme, openAt, openChapter, openExtra, setView, YV, ask, pwa };
+  window.WB = { S, set, runSearch, runTheme, openAt, openChapter, openExtra, setView, TX, ask, pwa };
 })();

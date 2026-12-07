@@ -96,7 +96,7 @@ export class Books {
 
   chapterLabel(b, c, lang = 'en') { return `${this.bookName(b, lang, true)} ${c}`; }
 
-  // USFM passage id for YouVersion: JHN.3.16 or JHN.3.16-18 (one chapter at a time)
+  // USFM passage id (bible.com's links, exported verses): JHN.3.16 or JHN.3.16-18 (one chapter at a time)
   usfm(a, z = a) {
     const p = this.locate(a), q = this.locate(z);
     const code = this.list[p.b].usfm;
